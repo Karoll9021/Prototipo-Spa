@@ -1,8 +1,15 @@
 node_modules/
+backend/node_modules/
+backend/dist/
+backend/.env
+backend/.env.*
+backend/.migration-state.json
 dist/
 build/
 .cache/
 .env*
+!/.env.example
+!backend/.env.example
 .vite/
 vite.config.*.timestamp-*
 *.tsbuildinfo
@@ -11,8 +18,6 @@ logs/
 *.log
 .claude-replay.*
 .tmp-*
-/.figma/design-context/
-
 # Platform-managed agentplat state, not project source. In the
 # client-initiated single-repo workspace layout (make's `Path: "."` spec) the
 # repo root IS the workspace root, so these land inside this repo rather than

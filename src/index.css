@@ -162,3 +162,18 @@ html[data-theme='dark'] img[alt='EKO+'] {
   .bn-modal textarea { font-size: 16px !important; }
   .bn-modal div[style*="justify-content: flex-end"] { flex-wrap: wrap; }
 }
+
+@media print {
+  body[data-print-target="fortnight-report"] #root * { visibility: hidden !important; }
+  body[data-print-target="fortnight-report"] #fortnight-report,
+  body[data-print-target="fortnight-report"] #fortnight-report * { visibility: visible !important; }
+  body[data-print-target="fortnight-report"] #fortnight-report {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+  }
+  body[data-print-target="fortnight-report"] #fortnight-report input,
+  body[data-print-target="fortnight-report"] #fortnight-report select,
+  body[data-print-target="fortnight-report"] #fortnight-report button { display: none !important; }
+  body[data-print-target="fortnight-report"] #fortnight-report table { min-width: 0 !important; }
+}

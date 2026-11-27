@@ -1,16 +1,19 @@
 import { useEffect, useState } from "react";
 import LoginView from "./views/LoginView";
 import { NotificationsPanel, ToastProvider, useToast, type Notif } from "./components/feedback";
-import { Badge, Card, PageHeader } from "./components/ui";
 import DashboardView from "./views/DashboardView";
 import RolesView from "./views/RolesView";
 import UsersView from "./views/UsersView";
+import AccountAccessView from "./views/AccountAccessView";
 import ServicesView from "./views/ServicesView";
 import AgendaView from "./views/AgendaView";
 import AppointmentsView from "./views/AppointmentsView";
 import ClientsView from "./views/ClientsView";
 import SalesView from "./views/SalesView";
-import { readUserDirectory, type UserAccount } from "./data/userDirectory";
+import EmployeeHomeView from "./views/EmployeeHomeView";
+import EmployeeAppointmentsView from "./views/EmployeeAppointmentsView";
+import EmployeeProfileView from "./views/EmployeeProfileView";
+import { authenticateUser, isAdminSession, isEmployeeSession, logoutUser, restoreActiveSession, type UserSession } from "./data/auth";
 
 // ─── Nav Structure ───────────────────────────────────────────────────────────
 
@@ -25,6 +28,7 @@ type NavKey =
   | "services-citas"
   | "ventas-clientes"
   | "ventas-ventas";
+type AppPage = NavKey | "employee-home" | "employee-profile" | "employee-appointments";
 
 const NAV = [
   {
@@ -58,14 +62,39 @@ const NAV = [
   },
 ];
 
+function getNavigationForSession(session: UserSession) {
+  if (isAdminSession(session)) return NAV;
+  return NAV
+    .map(item => ({ ...item, children: item.children.filter(child => hasModuleAccess(session, child.key as NavKey)) }))
+    .filter(item => item.children.length > 0 || (item.children.length === 0 && hasModuleAccess(session, item.key as NavKey)));
+}
+
+const PAGE_PERMISSIONS: Record<NavKey, string> = {
+  dashboard: "Ver dashboard",
+  "config-roles": "Ver roles",
+  "users-gestion": "Ver usuarios",
+  "users-acceso": "Ver usuarios",
+  "services-catalogo": "Ver servicios",
+  "services-agenda": "Ver disponibilidad",
+  "services-horarios": "Ver disponibilidad",
+  "services-citas": "Ver citas",
+  "ventas-clientes": "Ver clientes",
+  "ventas-ventas": "Ver ventas",
+};
+
+function hasModuleAccess(session: UserSession, key: NavKey) {
+  if (isAdminSession(session) || key === "users-acceso") return true;
+  return session.permissions.includes(PAGE_PERMISSIONS[key]);
+}
+
 // ─── View Router ──────────────────────────────────────────────────────────────
 
-function ViewRouter({ active }: { active: NavKey }) {
+function ViewRouter({ active, session, onSessionChange }: { active: NavKey; session: UserSession; onSessionChange: (session: UserSession) => void }) {
   switch (active) {
     case "dashboard": return <DashboardView />;
     case "config-roles": return <RolesView />;
     case "users-gestion": return <UsersView />;
-    case "users-acceso": return <AccessView />;
+    case "users-acceso": return <AccountAccessView session={session} onSessionChange={onSessionChange} />;
     case "services-catalogo": return <ServicesView />;
     case "services-agenda": return <AgendaView />;
     case "services-citas": return <AppointmentsView />;
@@ -75,208 +104,25 @@ function ViewRouter({ active }: { active: NavKey }) {
   }
 }
 
-type AccessSession = { id: string; user: string; email: string; device: string; location: string; lastActive: string; current: boolean };
-type AccessLog = { id: string; user: string; email: string; event: string; device: string; location: string; time: string; status: "Exitoso" | "Fallido" };
-type AccessPolicies = { twoFactor: boolean; concurrentSessions: boolean; passwordExpiry: number; failedAttempts: number; sessionDuration: number };
-
-const INITIAL_SESSIONS: AccessSession[] = [
-  { id: "S-1042", user: "Ana Sofía García", email: "asofia@ekoplus.co", device: "Chrome · Windows", location: "Bogotá, Colombia", lastActive: "Ahora", current: true },
-  { id: "S-1041", user: "Andrea López", email: "andrea@ekoplus.co", device: "Safari · iPhone", location: "Bogotá, Colombia", lastActive: "Hace 12 min", current: false },
-  { id: "S-1038", user: "Camila Reyes", email: "camila@ekoplus.co", device: "Chrome · Android", location: "Medellín, Colombia", lastActive: "Hace 1 h", current: false },
-];
-
-const INITIAL_ACCESS_LOG: AccessLog[] = [
-  { id: "L-1", user: "Ana Sofía García", email: "asofia@ekoplus.co", event: "Inicio de sesión", device: "Chrome · Windows", location: "Bogotá, Colombia", time: "Hoy, 08:30", status: "Exitoso" },
-  { id: "L-2", user: "Camila Reyes", email: "camila@ekoplus.co", event: "Inicio de sesión", device: "Chrome · Android", location: "Medellín, Colombia", time: "Hoy, 08:15", status: "Exitoso" },
-  { id: "L-3", user: "Paola Sierra", email: "paola@ekoplus.co", event: "Intento de inicio de sesión", device: "Firefox · Windows", location: "Cali, Colombia", time: "Hoy, 07:52", status: "Fallido" },
-  { id: "L-4", user: "Andrea López", email: "andrea@ekoplus.co", event: "Inicio de sesión", device: "Safari · iPhone", location: "Bogotá, Colombia", time: "Ayer, 17:10", status: "Exitoso" },
-];
-
-const INITIAL_POLICIES: AccessPolicies = { twoFactor: false, concurrentSessions: true, passwordExpiry: 90, failedAttempts: 5, sessionDuration: 30 };
-
-function readStored<T>(key: string, fallback: T): T {
-  const stored = localStorage.getItem(key);
-  if (!stored) return fallback;
-  try {
-    return JSON.parse(stored) as T;
-  } catch (error) {
-    console.error(`No se pudo leer la configuración guardada (${key}).`, error);
-    return fallback;
-  }
-}
-
-function AccessView() {
-  const toast = useToast();
-  const [tab, setTab] = useState<"accounts" | "sessions" | "history" | "policies">("accounts");
-  const [users] = useState<UserAccount[]>(readUserDirectory);
-  const [sessions, setSessions] = useState<AccessSession[]>(() => readStored("eko-access-sessions", INITIAL_SESSIONS));
-  const [logs, setLogs] = useState<AccessLog[]>(() => readStored("eko-access-log", INITIAL_ACCESS_LOG));
-  const [policies, setPolicies] = useState<AccessPolicies>(() => readStored("eko-access-policies", INITIAL_POLICIES));
-  const [savedPolicies, setSavedPolicies] = useState(() => localStorage.getItem("eko-access-policies") !== null);
-  const activeSessions = sessions.length;
-
-  const revokeSession = (session: AccessSession) => {
-    const updatedSessions = sessions.filter(item => item.id !== session.id);
-    setSessions(updatedSessions);
-    localStorage.setItem("eko-access-sessions", JSON.stringify(updatedSessions));
-    const log: AccessLog = { id: `L-${Date.now()}`, user: session.user, email: session.email, event: "Sesión cerrada por administrador", device: session.device, location: session.location, time: "Ahora", status: "Exitoso" };
-    const updatedLogs = [log, ...logs];
-    setLogs(updatedLogs);
-    localStorage.setItem("eko-access-log", JSON.stringify(updatedLogs));
-    toast.show("success", `Sesión de ${session.user} cerrada`);
-  };
-
-  const setPolicy = <K extends keyof AccessPolicies>(key: K, value: AccessPolicies[K]) => {
-    setPolicies(current => ({ ...current, [key]: value }));
-    setSavedPolicies(false);
-  };
-
-  const savePolicies = () => {
-    localStorage.setItem("eko-access-policies", JSON.stringify(policies));
-    setSavedPolicies(true);
-    toast.show("success", "Políticas de acceso guardadas");
-  };
-
-  const tabButton = (key: typeof tab, label: string) => (
-    <button key={key} onClick={() => setTab(key)} style={{ border: "none", borderBottom: tab === key ? "2px solid #B8405E" : "2px solid transparent", background: "transparent", color: tab === key ? "#B8405E" : "#71717A", padding: "12px 4px", fontSize: "13px", fontWeight: tab === key ? 600 : 500, cursor: "pointer" }}>{label}</button>
-  );
-  const th = (label: string) => <th key={label} style={{ textAlign: "left", padding: "11px 16px", fontSize: "10px", color: "#71717A", letterSpacing: "0.06em", textTransform: "uppercase", fontWeight: 600, background: "#F9F9FB", whiteSpace: "nowrap" }}>{label}</th>;
-  const td = (value: React.ReactNode, key: string) => <td key={key} style={{ padding: "13px 16px", fontSize: "12px", color: "#71717A", borderTop: "1px solid #E4E4E7" }}>{value}</td>;
-  const toggleButton = (checked: boolean, onClick: () => void, label: string) => (
-    <button role="switch" aria-checked={checked} aria-label={label} onClick={onClick} style={{ width: "38px", height: "22px", border: "none", borderRadius: "999px", background: checked ? "#B8405E" : "#D4D4D8", padding: "3px", cursor: "pointer", flexShrink: 0 }}>
-      <span style={{ display: "block", width: "16px", height: "16px", borderRadius: "50%", background: "#FFFFFF", transform: checked ? "translateX(16px)" : "translateX(0)", transition: "transform 0.18s" }} />
-    </button>
-  );
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
-      <PageHeader title="Gestión de Acceso" desc="Consulta las mismas cuentas de Gestión de Usuarios y administra su acceso" />
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "14px" }}>
-        {[
-          { title: "Sesiones activas", value: String(activeSessions), note: "En todos los dispositivos" },
-          { title: "Accesos exitosos", value: String(logs.filter(log => log.status === "Exitoso").length), note: "En el historial reciente" },
-          { title: "Intentos fallidos", value: String(logs.filter(log => log.status === "Fallido").length), note: "Revisa actividad inusual" },
-        ].map(metric => (
-          <Card key={metric.title} style={{ padding: "18px 20px" }}>
-            <p style={{ fontSize: "12px", color: "#71717A", marginBottom: "8px" }}>{metric.title}</p>
-            <div style={{ fontSize: "25px", fontWeight: 700, color: "#221F20", fontFamily: "'Montserrat', sans-serif" }}>{metric.value}</div>
-            <p style={{ fontSize: "11px", color: "#71717A", marginTop: "4px" }}>{metric.note}</p>
-          </Card>
-        ))}
-      </div>
-      <Card>
-        <div style={{ display: "flex", alignItems: "center", gap: "22px", borderBottom: "1px solid #E4E4E7", padding: "0 20px", overflowX: "auto" }}>
-          {tabButton("accounts", "Usuarios")}
-          {tabButton("sessions", "Sesiones activas")}
-          {tabButton("history", "Historial de accesos")}
-          {tabButton("policies", "Políticas de seguridad")}
-        </div>
-        {tab === "accounts" && (
-          <div style={{ padding: "20px" }}>
-            <div style={{ marginBottom: "16px" }}><h2 style={{ fontSize: "14px", fontWeight: 600, color: "#221F20" }}>Usuarios y empleadas</h2><p style={{ fontSize: "12px", color: "#71717A", marginTop: "4px" }}>Este listado comparte las cuentas de Gestión de Usuarios. Este prototipo guarda cambios en el navegador.</p></div>
-            <div style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse" }}>
-                <thead><tr>{["Usuario", "Documento", "Teléfono", "Rol", "Estado"].map(th)}</tr></thead>
-                <tbody>
-                  {users.map(user => (
-                    <tr key={user.id}>
-                      {td(<><div style={{ color: "#221F20", fontWeight: 600 }}>{user.name}</div><div style={{ fontSize: "11px", marginTop: "3px" }}>{user.email}</div></>, `${user.id}-user`)}
-                      {td(user.doc, `${user.id}-doc`)}
-                      {td(user.phone, `${user.id}-phone`)}
-                      {td(user.roles.join(", "), `${user.id}-role`)}
-                      {td(<span style={{ display: "inline-flex", padding: "3px 9px", borderRadius: "999px", background: user.active ? "#DCFCE7" : "#F4F4F5", color: user.active ? "#15803D" : "#71717A", fontSize: "11px", fontWeight: 600 }}>{user.active ? "Activo" : "Inactivo"}</span>, `${user.id}-status`)}
-                    </tr>
-                  ))}
-                  {users.length === 0 && <tr><td colSpan={5} style={{ padding: "28px", textAlign: "center", color: "#71717A", fontSize: "13px" }}>No hay usuarios registrados.</td></tr>}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-        {tab === "sessions" && (
-          <div style={{ padding: "20px" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap", marginBottom: "16px" }}>
-              <div><h2 style={{ fontSize: "14px", fontWeight: 600, color: "#221F20" }}>Dispositivos conectados</h2><p style={{ fontSize: "12px", color: "#71717A", marginTop: "4px" }}>Cierra cualquier sesión que no reconozcas.</p></div>
-              <Badge label={`${activeSessions} activas`} />
-            </div>
-            <div style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse" }}>
-                <thead><tr>{["Usuario", "Dispositivo", "Ubicación", "Última actividad", "Acción"].map(th)}</tr></thead>
-                <tbody>
-                  {sessions.map(session => (
-                    <tr key={session.id}>
-                      {td(<><div style={{ color: "#221F20", fontWeight: 600 }}>{session.user}{session.current && <span style={{ marginLeft: "7px", color: "#15803D", fontSize: "10px" }}>ESTE DISPOSITIVO</span>}</div><div style={{ fontSize: "11px", marginTop: "3px" }}>{session.email}</div></>, `${session.id}-user`)}
-                      {td(session.device, `${session.id}-device`)}
-                      {td(session.location, `${session.id}-location`)}
-                      {td(session.lastActive, `${session.id}-time`)}
-                      {td(<button onClick={() => revokeSession(session)} style={{ border: "1px solid #FECACA", background: "#FEF2F2", color: "#B91C1C", borderRadius: "7px", padding: "6px 10px", fontSize: "11px", fontWeight: 600, cursor: "pointer" }}>Cerrar sesión</button>, `${session.id}-action`)}
-                    </tr>
-                  ))}
-                  {sessions.length === 0 && <tr><td colSpan={5} style={{ padding: "28px", textAlign: "center", color: "#71717A", fontSize: "13px" }}>No hay sesiones activas.</td></tr>}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-        {tab === "history" && (
-          <div style={{ padding: "20px" }}>
-            <div style={{ marginBottom: "16px" }}><h2 style={{ fontSize: "14px", fontWeight: 600, color: "#221F20" }}>Actividad reciente</h2><p style={{ fontSize: "12px", color: "#71717A", marginTop: "4px" }}>Registro de autenticación y cambios de sesión.</p></div>
-            <div style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse" }}>
-                <thead><tr>{["Usuario", "Evento", "Dispositivo", "Ubicación", "Fecha", "Resultado"].map(th)}</tr></thead>
-                <tbody>{logs.map(log => <tr key={log.id}>
-                  {td(<><div style={{ color: "#221F20", fontWeight: 600 }}>{log.user}</div><div style={{ fontSize: "11px", marginTop: "3px" }}>{log.email}</div></>, `${log.id}-user`)}
-                  {td(log.event, `${log.id}-event`)}{td(log.device, `${log.id}-device`)}{td(log.location, `${log.id}-location`)}{td(log.time, `${log.id}-time`)}
-                  {td(<span style={{ display: "inline-flex", padding: "3px 9px", borderRadius: "999px", background: log.status === "Exitoso" ? "#DCFCE7" : "#FEE2E2", color: log.status === "Exitoso" ? "#15803D" : "#B91C1C", fontSize: "11px", fontWeight: 600 }}>{log.status}</span>, `${log.id}-status`)}
-                </tr>)}</tbody>
-              </table>
-            </div>
-          </div>
-        )}
-        {tab === "policies" && (
-          <div style={{ padding: "20px", maxWidth: "720px" }}>
-            <div style={{ marginBottom: "18px" }}><h2 style={{ fontSize: "14px", fontWeight: 600, color: "#221F20" }}>Políticas de autenticación</h2><p style={{ fontSize: "12px", color: "#71717A", marginTop: "4px" }}>Define cómo se protegen las cuentas de EKO+.</p></div>
-            <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
-              {[
-                { key: "twoFactor" as const, label: "Verificación en dos pasos", desc: "Solicitar un segundo factor al iniciar sesión." },
-                { key: "concurrentSessions" as const, label: "Permitir varias sesiones", desc: "Deja que una cuenta se conecte desde más de un dispositivo." },
-              ].map(item => (
-                <div key={item.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "16px", paddingBottom: "16px", borderBottom: "1px solid #E4E4E7" }}>
-                  <div><div style={{ fontSize: "13px", fontWeight: 600, color: "#221F20" }}>{item.label}</div><div style={{ fontSize: "11px", color: "#71717A", marginTop: "4px" }}>{item.desc}</div></div>
-                  {toggleButton(policies[item.key], () => setPolicy(item.key, !policies[item.key]), item.label)}
-                </div>
-              ))}
-              {([
-                { key: "passwordExpiry" as const, label: "Vigencia de contraseña", desc: "Días antes de solicitar una nueva contraseña.", suffix: "días", min: 0, max: 365 },
-                { key: "failedAttempts" as const, label: "Intentos fallidos permitidos", desc: "Intentos antes de bloquear temporalmente el acceso.", suffix: "intentos", min: 3, max: 10 },
-                { key: "sessionDuration" as const, label: "Duración de sesión", desc: "Minutos de inactividad antes de cerrar una sesión.", suffix: "minutos", min: 5, max: 240 },
-              ]).map(item => (
-                <label key={item.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "16px", paddingBottom: "16px", borderBottom: "1px solid #E4E4E7" }}>
-                  <span><span style={{ display: "block", fontSize: "13px", fontWeight: 600, color: "#221F20" }}>{item.label}</span><span style={{ display: "block", fontSize: "11px", color: "#71717A", marginTop: "4px" }}>{item.desc}</span></span>
-                  <span style={{ display: "flex", alignItems: "center", gap: "8px", color: "#71717A", fontSize: "12px", whiteSpace: "nowrap" }}><input type="number" min={item.min} max={item.max} value={policies[item.key]} onChange={event => setPolicy(item.key, Math.min(item.max, Math.max(item.min, Number(event.target.value))))} style={{ width: "72px", padding: "8px", border: "1px solid #D4D4D8", borderRadius: "7px", background: "#FFFFFF", color: "#221F20" }} />{item.suffix}</span>
-                </label>
-              ))}
-            </div>
-            <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: "12px", marginTop: "20px" }}>
-              {savedPolicies && <span style={{ fontSize: "11px", color: "#15803D" }}>Cambios guardados</span>}
-              <button onClick={savePolicies} style={{ border: "none", borderRadius: "8px", background: "#B8405E", color: "#FFFFFF", padding: "9px 16px", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}>Guardar políticas</button>
-            </div>
-          </div>
-        )}
-      </Card>
-    </div>
-  );
-}
-
 // ─── Sidebar ──────────────────────────────────────────────────────────────────
 
-function Sidebar({ active, onNavigate, collapsed, onLogout }: { active: NavKey; onNavigate: (k: NavKey) => void; collapsed: boolean; onLogout: () => void }) {
+function Sidebar({ active, onNavigate, onHome, onProfile, onAppointments, collapsed, onLogout, session, navigation }: {
+  active: AppPage;
+  onNavigate: (k: NavKey) => void;
+  onHome: () => void;
+  onProfile: () => void;
+  onAppointments: () => void;
+  collapsed: boolean;
+  onLogout: () => void;
+  session: UserSession;
+  navigation: ReturnType<typeof getNavigationForSession>;
+}) {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     config: false, users: false, services: true, ventas: false,
   });
 
   const toggle = (key: string) => setOpenGroups(p => ({ ...p, [key]: !p[key] }));
-  const childActive = (g: typeof NAV[0]) => g.children.some(c => c.key === active);
+  const childActive = (g: (typeof NAV)[number]) => g.children.some(c => c.key === active);
 
   return (
     <aside style={{ width: collapsed ? "60px" : "236px", minHeight: "100vh", background: "#F9F9FB", borderRight: "1px solid #E4E4E7", display: "flex", flexDirection: "column", transition: "width 0.22s ease", flexShrink: 0, overflow: "hidden" }}>
@@ -287,7 +133,25 @@ function Sidebar({ active, onNavigate, collapsed, onLogout }: { active: NavKey; 
 
       {/* Nav */}
       <nav style={{ flex: 1, padding: "10px 6px", overflowY: "auto" }}>
-        {NAV.map(item => {
+        {isEmployeeSession(session) && (
+          <>
+            {([
+              { key: "employee-home", label: "Inicio", icon: <IcoBarChart />, action: onHome },
+              { key: "employee-appointments", label: "Mis citas", icon: <IcoCalendar />, action: onAppointments },
+              { key: "employee-profile", label: "Mi perfil", icon: <IcoUser />, action: onProfile },
+            ] as const).filter(item => item.key !== "employee-appointments" || session.permissions.includes("Ver citas")).map(item => {
+              const isOn = active === item.key;
+              return (
+                <button key={item.key} onClick={item.action} title={collapsed ? item.label : undefined}
+                  style={{ width: "100%", display: "flex", alignItems: "center", gap: "9px", padding: collapsed ? "9px 0" : "9px 10px", borderRadius: "9px", border: "none", cursor: "pointer", background: isOn ? "#FCE8EE" : "transparent", color: isOn ? "#B8405E" : "#71717A", fontSize: "13px", fontWeight: isOn ? 600 : 400, justifyContent: collapsed ? "center" : "flex-start", marginBottom: "1px" }}>
+                  <span style={{ flexShrink: 0 }}>{item.icon}</span>
+                  {!collapsed && <span style={{ flex: 1, textAlign: "left" }}>{item.label}</span>}
+                </button>
+              );
+            })}
+          </>
+        )}
+        {navigation.map(item => {
           const isLeaf = item.children.length === 0;
           const isOpen = openGroups[item.key];
           const isChildOn = childActive(item);
@@ -331,11 +195,11 @@ function Sidebar({ active, onNavigate, collapsed, onLogout }: { active: NavKey; 
 
       {/* User footer */}
       <div style={{ padding: collapsed ? "14px 0" : "14px 10px", borderTop: "1px solid #E4E4E7", display: "flex", alignItems: "center", gap: "9px", justifyContent: collapsed ? "center" : "flex-start" }}>
-        <div style={{ width: "32px", height: "32px", borderRadius: "50%", background: "linear-gradient(135deg, #E88099, #FCE8EE)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "11px", fontWeight: 700, color: "#B8405E", flexShrink: 0 }}>AS</div>
+        <div style={{ width: "32px", height: "32px", borderRadius: "50%", background: "linear-gradient(135deg, #E88099, #FCE8EE)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "11px", fontWeight: 700, color: "#B8405E", flexShrink: 0 }}>{session.name.split(" ").map(part => part[0]).join("").slice(0, 2).toUpperCase()}</div>
         {!collapsed && (
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: "12px", fontWeight: 600, color: "#221F20", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Ana Sofía</div>
-            <div style={{ fontSize: "10px", color: "#71717A" }}>Administrador</div>
+            <div style={{ fontSize: "12px", fontWeight: 600, color: "#221F20", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{session.name}</div>
+            <div style={{ fontSize: "10px", color: "#71717A" }}>{session.role}</div>
           </div>
         )}
         {!collapsed && <button onClick={onLogout} aria-label="Cerrar sesión" style={{ border: "1px solid #E4E4E7", background: "#FFFFFF", color: "#B8405E", borderRadius: "8px", padding: "6px 10px", fontSize: "12px", fontWeight: 600, cursor: "pointer", minHeight: "32px" }}>Salir</button>}
@@ -346,8 +210,13 @@ function Sidebar({ active, onNavigate, collapsed, onLogout }: { active: NavKey; 
 
 // ─── Top Bar ──────────────────────────────────────────────────────────────────
 
-function TopBar({ active, onToggle, unread, onBell, panel, darkMode, onToggleTheme }: { active: NavKey; onToggle: () => void; unread: number; onBell: () => void; panel: React.ReactNode; darkMode: boolean; onToggleTheme: () => void }) {
-  const label = NAV.flatMap(n => [{ key: n.key, label: n.label }, ...n.children]).find(n => n.key === active)?.label ?? "Dashboard";
+function TopBar({ active, onToggle, unread, onBell, panel, darkMode, onToggleTheme, session }: { active: AppPage; onToggle: () => void; unread: number; onBell: () => void; panel: React.ReactNode; darkMode: boolean; onToggleTheme: () => void; session: UserSession }) {
+  const employeeLabels: Partial<Record<AppPage, string>> = {
+    "employee-home": "Inicio",
+    "employee-appointments": "Mis citas",
+    "employee-profile": "Mi perfil",
+  };
+  const label = employeeLabels[active] ?? NAV.flatMap(n => [{ key: n.key, label: n.label }, ...n.children]).find(n => n.key === active)?.label ?? "Dashboard";
   return (
     <div className="bn-topbar" style={{ height: "58px", background: "#FFFFFF", borderBottom: "1px solid #E4E4E7", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 22px", flexShrink: 0, gap: "16px" }}>
       <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
@@ -368,7 +237,7 @@ function TopBar({ active, onToggle, unread, onBell, panel, darkMode, onToggleThe
         </button>
         {panel}
         </div>
-        <div style={{ width: "32px", height: "32px", borderRadius: "50%", background: "linear-gradient(135deg, #E88099, #FCE8EE)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "11px", fontWeight: 700, color: "#B8405E", cursor: "pointer" }}>AS</div>
+        <div style={{ width: "32px", height: "32px", borderRadius: "50%", background: "linear-gradient(135deg, #E88099, #FCE8EE)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "11px", fontWeight: 700, color: "#B8405E" }}>{session.name.split(" ").map(part => part[0]).join("").slice(0, 2).toUpperCase()}</div>
       </div>
     </div>
   );
@@ -376,11 +245,7 @@ function TopBar({ active, onToggle, unread, onBell, panel, darkMode, onToggleThe
 
 // ─── App ─────────────────────────────────────────────────────────────────────
 
-const NOTIFS: Notif[] = [
-  { id: 1, kind: "info", title: "Nueva cita", text: "Andrea López · hoy 3:00 p. m.", unread: true },
-  { id: 2, kind: "warning", title: "Cita cancelada", text: "Camila Reyes · hoy 11:30 a. m.", unread: true },
-  { id: 3, kind: "info", title: "Recordatorio", text: "Genera el reporte quincenal", unread: false },
-];
+const NOTIFS: Notif[] = [];
 
 function useIsMobile() {
   const q = "(max-width: 768px)";
@@ -397,24 +262,89 @@ function useIsMobile() {
 function AppShell() {
   const toast = useToast();
   const mobile = useIsMobile();
-  const [auth, setAuth] = useState(false);
-  const [active, setActive] = useState<NavKey>("dashboard");
+  const [session, setSession] = useState<UserSession | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [active, setActive] = useState<AppPage>(() => session && isEmployeeSession(session) ? "employee-home" : "dashboard");
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [notifs, setNotifs] = useState<Notif[]>(NOTIFS);
   const [showNotifs, setShowNotifs] = useState(false);
-  const [darkMode, setDarkMode] = useState(() => localStorage.getItem("eko-theme") === "dark");
+  const [darkMode, setDarkMode] = useState(false);
   const unread = notifs.filter(n => n.unread).length;
 
   useEffect(() => {
+    let active = true;
+    restoreActiveSession()
+      .then(restored => {
+        if (!active) return;
+        setSession(restored);
+        if (restored && isEmployeeSession(restored)) setActive("employee-home");
+      })
+      .catch(error => {
+        console.error("No se pudo restaurar la sesión desde la API.", error);
+        toast.show("error", "No se pudo verificar la sesión con el servidor");
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false);
+      });
+    return () => { active = false; };
+  }, [toast.show]);
+
+  useEffect(() => {
     document.documentElement.dataset.theme = darkMode ? "dark" : "light";
-    localStorage.setItem("eko-theme", darkMode ? "dark" : "light");
   }, [darkMode]);
 
-  if (!auth) return <LoginView onLogin={() => { setAuth(true); toast.show("success", "Sesión iniciada"); }} />;
+  if (authLoading) {
+    return <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "#71717A", fontSize: "14px" }}>Verificando sesión...</div>;
+  }
 
-  const logout = () => { setAuth(false); setDrawer(false); setShowNotifs(false); setActive("dashboard"); };
-  const go = (k: NavKey) => { setActive(k); setDrawer(false); };
+  if (!session) {
+    return (
+      <LoginView onLogin={async (email, password) => {
+        const signedIn = await authenticateUser(email, password);
+        if (!signedIn) return false;
+        setSession(signedIn);
+        setActive(isEmployeeSession(signedIn) ? "employee-home" : "dashboard");
+        toast.show("success", "Sesión iniciada");
+        return true;
+      }} />
+    );
+  }
+
+  const navigation = getNavigationForSession(session);
+  const logout = async () => {
+    try {
+      await logoutUser();
+    } catch (error) {
+      console.error("No se pudo cerrar la sesión en el servidor.", error);
+      toast.show("error", "No se pudo cerrar la sesión con el servidor");
+      return;
+    }
+    setSession(null);
+    setDrawer(false);
+    setShowNotifs(false);
+    setActive("dashboard");
+  };
+  const go = (key: NavKey) => {
+    if (!hasModuleAccess(session, key)) return;
+    setActive(key);
+    setDrawer(false);
+  };
+  const goHome = () => {
+    if (!isEmployeeSession(session)) return;
+    setActive("employee-home");
+    setDrawer(false);
+  };
+  const goAppointments = () => {
+    if (!isEmployeeSession(session) || !session.permissions.includes("Ver citas")) return;
+    setActive("employee-appointments");
+    setDrawer(false);
+  };
+  const goProfile = () => {
+    if (!isEmployeeSession(session)) return;
+    setActive("employee-profile");
+    setDrawer(false);
+  };
 
   return (
     <div style={{ display: "flex", minHeight: "100vh", background: "#FFFFFF" }}>
@@ -422,11 +352,11 @@ function AppShell() {
         drawer && (
           <>
             <div className="bn-drawer-overlay" onClick={() => setDrawer(false)} />
-            <div className="bn-drawer"><Sidebar active={active} onNavigate={go} collapsed={false} onLogout={logout} /></div>
+            <div className="bn-drawer"><Sidebar active={active} onNavigate={go} onHome={goHome} onProfile={goProfile} onAppointments={goAppointments} collapsed={false} onLogout={logout} session={session} navigation={navigation} /></div>
           </>
         )
       ) : (
-        <Sidebar active={active} onNavigate={setActive} collapsed={collapsed} onLogout={logout} />
+        <Sidebar active={active} onNavigate={go} onHome={goHome} onProfile={goProfile} onAppointments={goAppointments} collapsed={collapsed} onLogout={logout} session={session} navigation={navigation} />
       )}
       <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
         <TopBar
@@ -437,9 +367,30 @@ function AppShell() {
           panel={showNotifs && <NotificationsPanel items={notifs} onReadAll={() => setNotifs(p => p.map(n => ({ ...n, unread: false })))} onClose={() => setShowNotifs(false)} />}
           darkMode={darkMode}
           onToggleTheme={() => setDarkMode(value => !value)}
+          session={session}
         />
         <main className="bn-main" style={{ flex: 1, padding: "26px 28px", background: "#F9F9FB", overflowY: "auto" }}>
-          <ViewRouter active={active} />
+          {active === "employee-profile" ? (
+            isEmployeeSession(session)
+              ? <EmployeeProfileView session={session} onProfileChange={setSession} />
+              : <ViewRouter active="dashboard" session={session} onSessionChange={setSession} />
+          ) : active === "employee-appointments" ? (
+            isEmployeeSession(session)
+              ? <EmployeeAppointmentsView session={session} />
+              : <ViewRouter active="dashboard" session={session} onSessionChange={setSession} />
+          ) : active === "employee-home" ? (
+            isEmployeeSession(session)
+              ? <EmployeeHomeView session={session} onNavigate={go} onProfile={goProfile} onAppointments={goAppointments} />
+              : <ViewRouter active="dashboard" session={session} onSessionChange={setSession} />
+          ) : active === "services-citas" && isEmployeeSession(session) && hasModuleAccess(session, active) ? (
+            <EmployeeAppointmentsView session={session} />
+          ) : active === "services-agenda" && isEmployeeSession(session) && hasModuleAccess(session, active) ? (
+            <EmployeeAppointmentsView session={session} title="Mi agenda" />
+          ) : hasModuleAccess(session, active) ? (
+            <ViewRouter active={active} session={session} onSessionChange={setSession} />
+          ) : (
+            <EmployeeHomeView session={session} onNavigate={go} onProfile={goProfile} onAppointments={goAppointments} />
+          )}
         </main>
       </div>
     </div>

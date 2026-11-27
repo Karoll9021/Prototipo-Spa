@@ -1,5 +1,3 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
-
 export type UsuarioRow = {
   id: string;
   primerNombre: string;
@@ -23,6 +21,8 @@ export type ClienteRow = {
   email: string;
   activo: boolean;
   fechaRegistro: string;
+  doc?: string;
+  notes?: string;
 };
 
 export type ServicioRow = {
@@ -33,7 +33,11 @@ export type ServicioRow = {
   activo: boolean;
   fechaCreacion: string;
   fechaActualizacion: string;
+  especialidadId?: number | null;
 };
+export type EspecialidadRow = { id: number; nombre: string; activo: boolean };
+export type UsuarioEspecialidadRow = { usuarioId: string; especialidadId: number };
+export type EmpleadoServicioRow = { empleadoId: string; servicioId: number };
 
 export type CitaRow = {
   id: number;
@@ -42,6 +46,9 @@ export type CitaRow = {
   fechaHoraInicio: string;
   estado: string;
   observaciones: string;
+  paymentStatus?: string;
+  paidAmount?: number;
+  arrivalAt?: string | null;
 };
 
 export type CitaServicioRow = {
@@ -61,6 +68,7 @@ export type HorarioEmpleadoRow = {
   diaSemana: number;
   horarioInicio: string;
   horarioFin: string;
+  activo: boolean;
 };
 
 export type PagoRow = {
@@ -68,6 +76,7 @@ export type PagoRow = {
   citaId: number;
   fecha: string;
   montoTotal: number;
+  discount?: number;
 };
 
 export type DetallePagoRow = {
@@ -75,10 +84,11 @@ export type DetallePagoRow = {
   pagoId: number;
   metodoPagoId: number;
   monto: number;
+  abono?: number;
+  saldoDeber?: number;
 };
 
 export type MetodoPagoRow = { id: number; nombre: string };
-export type DevolucionRow = { id: number; pagoId: number; fecha: string; monto: number; motivo: string };
 export type RolRow = { id: number; nombre: string };
 export type PermisoRow = { id: number; modulo: string; accion: string; nombre: string };
 export type RolPermisoRow = { rolId: number; permisoId: number };
@@ -94,31 +104,14 @@ export type PrototypeTables = {
   pago: PagoRow[];
   detalle_pago: DetallePagoRow[];
   metodo_pago: MetodoPagoRow[];
-  devolucion: DevolucionRow[];
   rol: RolRow[];
   permiso: PermisoRow[];
   rol_permiso: RolPermisoRow[];
   usuario_rol: UsuarioRolRow[];
+  empleado_servicio: EmpleadoServicioRow[];
+  especialidad: EspecialidadRow[];
+  usuario_especialidad: UsuarioEspecialidadRow[];
 };
-
-const TABLE_KEY = "eko-prototype-table:";
-
-export function readTable<T>(table: keyof PrototypeTables, fallback: T[]): T[] {
-  const stored = localStorage.getItem(`${TABLE_KEY}${table}`);
-  if (!stored) return fallback;
-  try {
-    const rows: unknown = JSON.parse(stored);
-    if (!Array.isArray(rows)) throw new TypeError(`La tabla local ${table} no contiene una lista.`);
-    return rows as T[];
-  } catch (error) {
-    console.error(`No se pudo leer la tabla local ${table}.`, error);
-    return fallback;
-  }
-}
-
-export function writeTable<T>(table: keyof PrototypeTables, rows: T[]) {
-  localStorage.setItem(`${TABLE_KEY}${table}`, JSON.stringify(rows));
-}
 
 export function splitFullName(fullName: string) {
   const parts = fullName.trim().split(/\s+/).filter(Boolean);
@@ -165,24 +158,4 @@ export function downloadCsv(fileName: string, rows: Record<string, string | numb
   link.download = `${fileName}.csv`;
   link.click();
   URL.revokeObjectURL(url);
-}
-
-export function usePersistentState<T>(key: string, initialValue: T | (() => T)): [T, Dispatch<SetStateAction<T>>] {
-  const [value, setValue] = useState<T>(() => {
-    const stored = localStorage.getItem(key);
-    if (stored) {
-      try {
-        return JSON.parse(stored) as T;
-      } catch (error) {
-        console.error(`No se pudo leer la información local (${key}).`, error);
-      }
-    }
-    return typeof initialValue === "function" ? (initialValue as () => T)() : initialValue;
-  });
-
-  useEffect(() => {
-    localStorage.setItem(key, JSON.stringify(value));
-  }, [key, value]);
-
-  return [value, setValue];
 }

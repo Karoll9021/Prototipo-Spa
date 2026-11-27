@@ -1,23 +1,18 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
+import { Banner, useToast } from "../components/feedback";
 import { Badge, Card, PageHeader, PrimaryBtn, GhostBtn, IconBtn, SearchInput, Modal, FormRow, Input, Select, ModalActions, DetailRow, Th, Td, IcoPlus, IcoEdit, IcoEye } from "../components/ui";
-import { useToast } from "../components/feedback";
-import { readUserDirectory } from "../data/userDirectory";
-import { nextPrefixedId, usePersistentState, writeTable, type HorarioEmpleadoRow } from "../data/prototypeDatabase";
-import { DEFAULT_EMPLOYEE_SCHEDULES, WEEKDAYS, type EmployeeSchedule } from "../data/scheduling";
+import { apiCreate, apiDelete, apiList, apiUpdate } from "../data/apiClient";
+import { loadUserDirectory } from "../data/userDirectory";
+import type { CitaRow, CitaServicioRow, ClienteRow, HorarioEmpleadoRow, ServicioRow } from "../data/prototypeDatabase";
+import { WEEKDAYS, type EmployeeSchedule } from "../data/scheduling";
+import { isEmployeeAccount } from "../data/auth";
 
 const DAYS = WEEKDAYS;
-const EMPLOYEES = ["Andrea López", "Camila Reyes", "Juliana Mora", "Paola Sierra"];
 
-type Schedule = EmployeeSchedule;
+type Schedule = EmployeeSchedule & { employeeId: string; rows: HorarioEmpleadoRow[] };
 type Appointment = { id: string; client: string; service: string[]; employee: string; date: string; time: string; status: string };
-
-const EMPTY = { employee: EMPLOYEES[0], days: [] as string[], startTime: "08:00", endTime: "17:00", breakStart: "12:00", breakEnd: "13:00", notes: "" };
+const EMPTY = { employee: "", days: [] as string[], startTime: "08:00", endTime: "17:00" };
 type ModalMode = "create" | "edit" | "detail" | null;
-
-function localDateString(date: Date) {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
 
 function mondayOfWeek(date: Date) {
   const monday = new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -25,76 +20,164 @@ function mondayOfWeek(date: Date) {
   return monday;
 }
 
+function dateKey(date: Date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 export default function AgendaView() {
-  const [schedules, setSchedules] = usePersistentState<Schedule[]>("eko-schedules", DEFAULT_EMPLOYEE_SCHEDULES);
-  const [appointments] = useState<Appointment[]>(() => {
-    const stored = localStorage.getItem("eko-appointments");
-    if (!stored) return [];
-    try {
-      return JSON.parse(stored) as Appointment[];
-    } catch (error) {
-      console.error("No se pudieron leer las citas para la agenda diaria.", error);
-      return [];
-    }
-  });
-  const [employeeOptions] = useState(() => {
-    const available = readUserDirectory().filter(user => user.active && user.roles.includes("Empleada")).map(user => user.name);
-    return available.length ? available : EMPLOYEES;
-  });
+  const [schedules, setSchedules] = useState<Schedule[]>([]);
+  const [employeeOptions, setEmployeeOptions] = useState<string[]>([]);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
+  const [filterEmployee, setFilterEmployee] = useState("Todos");
+  const [filterStatus, setFilterStatus] = useState("Todos");
   const [weekStart, setWeekStart] = useState(() => mondayOfWeek(new Date()));
   const [selectedScheduleCell, setSelectedScheduleCell] = useState<{ employee: string; date: string } | null>(null);
   const [modal, setModal] = useState<ModalMode>(null);
   const [selected, setSelected] = useState<Schedule | null>(null);
-  const [form, setForm] = useState({ ...EMPTY, employee: employeeOptions[0] });
+  const [form, setForm] = useState({ ...EMPTY });
   const toast = useToast();
 
-  useEffect(() => {
-    const users = readUserDirectory();
-    const rows: HorarioEmpleadoRow[] = schedules.flatMap(schedule => {
-      const employeeId = users.find(user => user.name === schedule.employee)?.id;
-      if (!employeeId) return [];
-      return schedule.days.map(day => ({
-        id: Number(schedule.id.replace(/\D/g, "")) * 10 + DAYS.indexOf(day) + 1,
-        empleadoId: employeeId,
-        diaSemana: DAYS.indexOf(day) + 1,
-        horarioInicio: schedule.startTime,
-        horarioFin: schedule.endTime,
-      }));
-    });
-    writeTable("horario_empleado", rows);
-  }, [schedules]);
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [users, scheduleRows, citaRows, citaServiceRows, clients, services] = await Promise.all([
+        loadUserDirectory(),
+        apiList<HorarioEmpleadoRow>("horario_empleado"),
+        apiList<CitaRow>("cita"),
+        apiList<CitaServicioRow>("cita_servicio"),
+        apiList<ClienteRow>("cliente"),
+        apiList<ServicioRow>("servicio"),
+      ]);
+      const activeEmployees = users.filter(user => user.active && isEmployeeAccount(user));
+      setEmployeeOptions(activeEmployees.map(user => user.name));
+      const usersById = new Map(activeEmployees.map(user => [user.id, user]));
+      const grouped = new Map<string, Schedule>();
+      for (const row of scheduleRows) {
+        const user = usersById.get(row.empleadoId);
+        if (!user) continue;
+        const current = grouped.get(row.empleadoId) ?? {
+          id: `H-${row.empleadoId}`,
+          employeeId: row.empleadoId,
+          employee: user.name,
+          days: [],
+          startTime: row.horarioInicio.slice(0, 5),
+          endTime: row.horarioFin.slice(0, 5),
+          active: row.activo,
+          rows: [],
+        };
+        const day = DAYS[row.diaSemana - 1];
+        if (day && !current.days.includes(day)) current.days.push(day);
+        current.rows.push(row);
+        current.active = current.active || row.activo;
+        grouped.set(row.empleadoId, current);
+      }
+      setSchedules([...grouped.values()]);
 
-  const filtered = schedules.filter(s => s.employee.toLowerCase().includes(search.toLowerCase()) || s.id.toLowerCase().includes(search.toLowerCase()));
+      const clientById = new Map(clients.map(client => [client.id, [client.primerNombre, client.segundoNombre, client.primerApellido, client.segundoApellido].filter(Boolean).join(" ")]));
+      const serviceById = new Map(services.map(service => [service.id, service.nombre]));
+      const appointmentsById = new Map(citaRows.map(row => [row.id, row]));
+      const appointmentsByEmployee = new Map<string, Appointment>();
+      for (const relation of citaServiceRows) {
+        const cita = appointmentsById.get(relation.citaId);
+        const employee = usersById.get(relation.empleadoId);
+        if (!cita || !employee) continue;
+        const key = `${cita.id}:${employee.id}`;
+        const current = appointmentsByEmployee.get(key);
+        if (current) {
+          const serviceName = serviceById.get(relation.servicioId);
+          if (serviceName) current.service.push(serviceName);
+          continue;
+        }
+        const serviceName = serviceById.get(relation.servicioId);
+        if (!serviceName) continue;
+        const dateTime = String(cita.fechaHoraInicio).replace("T", " ");
+        appointmentsByEmployee.set(key, {
+          id: key,
+          client: clientById.get(cita.clienteId) ?? "",
+          service: [serviceName],
+          employee: employee.name,
+          date: dateTime.slice(0, 10),
+          time: dateTime.slice(11, 16),
+          status: cita.estado,
+        });
+      }
+      setAppointments([...appointmentsByEmployee.values()]);
+      setError("");
+    } catch (loadError) {
+      console.error("No se pudo cargar la agenda.", loadError);
+      setError(loadError instanceof Error ? loadError.message : "No se pudo cargar la agenda.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const filtered = schedules.filter(s =>
+    s.employee.toLowerCase().includes(search.toLowerCase())
+    && (filterEmployee === "Todos" || s.employee === filterEmployee)
+    && (filterStatus === "Todos" || (filterStatus === "Activo" ? s.active : !s.active))
+  );
   const weekDates = DAYS.map((_, index) => {
     const date = new Date(weekStart);
     date.setDate(weekStart.getDate() + index);
     return date;
   });
-  const dailyAppointments = appointments
-    .filter(appointment => appointment.date === selectedScheduleCell?.date && appointment.employee === selectedScheduleCell?.employee)
-    .sort((a, b) => a.time.localeCompare(b.time));
-  const selectedDateLabel = selectedScheduleCell
-    ? new Date(`${selectedScheduleCell.date}T12:00:00`).toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long" })
-    : "";
-
+  const visibleWeekEmployees = employeeOptions.filter(employee => filterEmployee === "Todos" || employee === filterEmployee);
+  const dailyAppointments = selectedScheduleCell
+    ? appointments.filter(appointment => appointment.employee === selectedScheduleCell.employee && appointment.date === selectedScheduleCell.date)
+      .sort((left, right) => left.time.localeCompare(right.time))
+    : [];
   const open = (mode: ModalMode, sc?: Schedule) => {
     setSelected(sc ?? null);
-    if (mode === "create") setForm({ ...EMPTY, employee: employeeOptions[0], days: [] });
-    if (mode === "edit" && sc) setForm({ employee: sc.employee, days: [...sc.days], startTime: sc.startTime, endTime: sc.endTime, breakStart: sc.breakStart, breakEnd: sc.breakEnd, notes: sc.notes });
+    if (mode === "create") setForm({ ...EMPTY, employee: employeeOptions[0] ?? "", days: [] });
+    if (mode === "edit" && sc) setForm({ employee: sc.employee, days: [...sc.days], startTime: sc.startTime, endTime: sc.endTime });
     setModal(mode);
   };
 
-  const save = () => {
+  const save = async () => {
     if (!form.employee || form.days.length === 0 || form.startTime >= form.endTime) {
-      toast.show("error", "Selecciona la empleada, al menos un día y un rango de horas válido");
+      toast.show("error", "Selecciona el empleado, al menos un día y un rango de horas válido");
       return;
     }
-    if (modal === "create") {
-      const ns: Schedule = { id: nextPrefixedId("H-", schedules.map(schedule => schedule.id)), ...form };
-      setSchedules(p => [...p, ns]);
-    } else if (modal === "edit" && selected) {
-      setSchedules(p => p.map(s => s.id === selected.id ? { ...s, ...form } : s));
+    const employee = (await loadUserDirectory()).find(user => user.name === form.employee);
+    if (!employee) {
+      toast.show("error", "No se encontró la cuenta del empleado seleccionado");
+      return;
+    }
+
+    try {
+      const previousRows = modal === "edit" ? selected?.rows ?? [] : [];
+      const daysByIndex = new Map(previousRows.map(row => [row.diaSemana, row]));
+      const updatedDays = new Set(form.days.map(day => DAYS.indexOf(day) + 1));
+      for (const row of previousRows) {
+        if (!updatedDays.has(row.diaSemana)) await apiDelete("horario_empleado", row.id);
+      }
+      for (const day of form.days) {
+        const diaSemana = DAYS.indexOf(day) + 1;
+        const row = {
+          empleadoId: employee.id,
+          diaSemana,
+          horarioInicio: form.startTime,
+          horarioFin: form.endTime,
+          activo: true,
+        };
+        const existing = daysByIndex.get(diaSemana);
+        if (existing) await apiUpdate("horario_empleado", existing.id, row);
+        else await apiCreate("horario_empleado", row);
+      }
+      await refresh();
+      toast.show("success", "Horario guardado correctamente");
+    } catch (saveError) {
+      console.error("No se pudo guardar el horario.", saveError);
+      toast.show("error", saveError instanceof Error ? saveError.message : "No se pudo guardar el horario");
     }
     setModal(null);
   };
@@ -102,33 +185,49 @@ export default function AgendaView() {
   const toggleDay = (day: string) =>
     setForm(p => ({ ...p, days: p.days.includes(day) ? p.days.filter(d => d !== day) : [...p.days, day] }));
 
-  const f = (k: keyof typeof EMPTY) => (v: string) => setForm(p => ({ ...p, [k]: v }));
+  const f = (k: "employee" | "startTime" | "endTime") => (v: string) => setForm(p => ({ ...p, [k]: v }));
   const changeWeek = (offset: number) => {
+    setSelectedScheduleCell(null);
     setWeekStart(current => {
       const next = new Date(current);
       next.setDate(next.getDate() + offset * 7);
       return next;
     });
-    setSelectedScheduleCell(null);
   };
   const weekRange = `${weekDates[0].toLocaleDateString("es-CO", { day: "numeric", month: "short" })} – ${weekDates[6].toLocaleDateString("es-CO", { day: "numeric", month: "short", year: "numeric" })}`;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
-      <PageHeader title="Agenda — Horarios" desc="Consulta las citas del día y gestiona los horarios de cada empleada">
+      <PageHeader title="Horarios de Empleados" desc="Configura turnos laborales; las citas se crean y administran en Gestión de Citas.">
         <PrimaryBtn onClick={() => open("create")}><IcoPlus /> Asignar Horario</PrimaryBtn>
       </PageHeader>
+      {loading && <Banner kind="info">Cargando horarios...</Banner>}
+      {error && <Banner kind="error">{error}</Banner>}
 
-      <div style={{ display: "flex", gap: "12px" }}>
-        <SearchInput value={search} onChange={setSearch} placeholder="Buscar por empleada o ID..." />
+      <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", alignItems: "end" }}>
+        <SearchInput value={search} onChange={setSearch} placeholder="Buscar por empleado..." />
+        <div style={{ minWidth: "180px" }}>
+          <FormRow label="Empleado">
+            <Select value={filterEmployee} onChange={setFilterEmployee} options={[{ label: "Todos los empleados", value: "Todos" }, ...employeeOptions.map(name => ({ label: name, value: name }))]} />
+          </FormRow>
+        </div>
+        <div style={{ minWidth: "150px" }}>
+          <FormRow label="Estado del horario">
+            <Select value={filterStatus} onChange={setFilterStatus} options={[
+              { label: "Todos", value: "Todos" },
+              { label: "Activo", value: "Activo" },
+              { label: "Inactivo", value: "Inactivo" },
+            ]} />
+          </FormRow>
+        </div>
       </div>
 
       <Card>
         <div style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead><tr><Th>Empleada</Th><Th>Días asignados</Th><Th>Entrada</Th><Th>Salida</Th><Th>Descanso</Th><Th>Notas</Th><Th>Acciones</Th></tr></thead>
+            <thead><tr><Th>Empleado</Th><Th>Días asignados</Th><Th>Hora inicio</Th><Th>Hora fin</Th><Th>Acciones</Th></tr></thead>
             <tbody>
-              {filtered.map(s => (
+              {!loading && filtered.map(s => (
                 <tr key={s.id} onMouseEnter={e => (e.currentTarget.style.background = "#FAFAFA")} onMouseLeave={e => (e.currentTarget.style.background = "transparent")}>
                   <Td style={{ fontWeight: 500, color: "#221F20" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -143,8 +242,6 @@ export default function AgendaView() {
                   </Td>
                   <Td style={{ fontWeight: 500, color: "#221F20" }}>{s.startTime}</Td>
                   <Td style={{ fontWeight: 500, color: "#221F20" }}>{s.endTime}</Td>
-                  <Td>{s.breakStart} – {s.breakEnd}</Td>
-                  <Td>{s.notes || <span style={{ color: "#71717A" }}>—</span>}</Td>
                   <Td>
                     <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
                       <IconBtn icon={<IcoEdit />} onClick={() => open("edit", s)} variant="primary" title="Editar" />
@@ -161,8 +258,8 @@ export default function AgendaView() {
       <Card>
         <div style={{ padding: "18px 24px", borderBottom: "1px solid #E4E4E7", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
           <div>
-            <h2 style={{ fontFamily: "'Montserrat', sans-serif", fontSize: "15px", fontWeight: 600, color: "#221F20" }}>Vista Semanal</h2>
-            <p style={{ fontSize: "12px", color: "#71717A", marginTop: "4px" }}>{weekRange} · Selecciona un día para ver sus citas.</p>
+            <h2 style={{ fontFamily: "'Montserrat', sans-serif", fontSize: "15px", fontWeight: 600, color: "#221F20" }}>Agenda semanal</h2>
+            <p style={{ fontSize: "12px", color: "#71717A", marginTop: "4px" }}>{weekRange} · Selecciona un día para consultar sus citas.</p>
           </div>
           <div style={{ display: "flex", gap: "8px" }}>
             <GhostBtn onClick={() => changeWeek(-1)}>‹ Semana anterior</GhostBtn>
@@ -180,22 +277,16 @@ export default function AgendaView() {
                 </div>
               );
             })}
-            {employeeOptions.map(emp => {
+            {visibleWeekEmployees.map(emp => {
               return (
                 <Fragment key={emp}>
                   <div style={{ fontSize: "12px", fontWeight: 500, color: "#221F20", paddingTop: "8px", paddingRight: "8px", display: "flex", alignItems: "flex-start" }}>{emp.split(" ")[0]}</div>
                   {DAYS.map((d, index) => {
                     const sc = schedules.find(s => s.employee === emp && s.days.includes(d));
-                    const on = Boolean(sc);
-                    const date = localDateString(weekDates[index]);
-                    const selected = date === selectedScheduleCell?.date && emp === selectedScheduleCell.employee;
+                    const on = Boolean(sc?.active);
                     return (
-                      <button key={d} type="button"
-                        onClick={() => setSelectedScheduleCell(current => current?.employee === emp && current.date === date ? null : { employee: emp, date })}
-                        aria-pressed={selected}
-                        aria-label={`Ver citas de ${emp} para el ${d}`}
-                        style={{ height: "40px", borderRadius: "8px", background: selected ? "#F7DCE5" : on ? "#FCE8EE" : "#F9F9FB", border: `1px solid ${selected ? "#E88099" : on ? "#F0C4D0" : "#E4E4E7"}`, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
-                        {sc && <span style={{ fontSize: "10px", color: "#B8405E", fontWeight: 700 }}>{sc.startTime}–{sc.endTime.slice(0, 5)}</span>}
+                      <button type="button" key={d} onClick={() => setSelectedScheduleCell({ employee: emp, date: dateKey(weekDates[index]) })} title={sc ? `${sc.startTime}–${sc.endTime}${sc.active ? "" : " · Inactivo"} · Ver citas` : "Sin horario · Ver citas"} aria-label={`Ver citas de ${emp} el ${weekDates[index].toLocaleDateString("es-CO")}`} style={{ height: "40px", borderRadius: "8px", background: on ? "#FCE8EE" : "#F9F9FB", border: `1px solid ${selectedScheduleCell?.employee === emp && selectedScheduleCell.date === dateKey(weekDates[index]) ? "#B8405E" : on ? "#F0C4D0" : "#E4E4E7"}`, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
+                        {sc && <span style={{ fontSize: "10px", color: on ? "#B8405E" : "#A1A1AA", fontWeight: 700 }}>{sc.startTime}–{sc.endTime.slice(0, 5)}</span>}
                       </button>
                     );
                   })}
@@ -205,33 +296,24 @@ export default function AgendaView() {
           </div>
         </div>
         {selectedScheduleCell && (
-          <div style={{ borderTop: "1px solid #E4E4E7" }}>
-            <div style={{ padding: "16px 24px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-              <div>
-                <h3 style={{ fontFamily: "'Montserrat', sans-serif", fontSize: "14px", fontWeight: 600, color: "#221F20", textTransform: "capitalize" }}>Citas de {selectedScheduleCell.employee} · {selectedDateLabel}</h3>
-                <p style={{ fontSize: "12px", color: "#71717A", marginTop: "4px" }}>Solo se muestran las citas asignadas a esta empleada.</p>
+          <div style={{ borderTop: "1px solid #E4E4E7", padding: "18px 24px" }}>
+            <h3 style={{ fontSize: "14px", fontWeight: 600, color: "#221F20", marginBottom: "12px" }}>
+              Citas de {selectedScheduleCell.employee} · {new Date(`${selectedScheduleCell.date}T12:00:00`).toLocaleDateString("es-CO", { day: "numeric", month: "long", year: "numeric" })}
+            </h3>
+            {dailyAppointments.length ? (
+              <div style={{ display: "grid", gap: "8px" }}>
+                {dailyAppointments.map(appointment => (
+                  <div key={appointment.id} style={{ display: "grid", gridTemplateColumns: "70px minmax(0, 1fr) auto", gap: "12px", alignItems: "center", border: "1px solid #E4E4E7", borderRadius: "8px", padding: "10px 12px" }}>
+                    <span style={{ fontSize: "12px", fontWeight: 700, color: "#B8405E" }}>{appointment.time}</span>
+                    <div>
+                      <div style={{ fontSize: "12px", fontWeight: 600, color: "#221F20" }}>{appointment.client}</div>
+                      <div style={{ fontSize: "11px", color: "#71717A", marginTop: "3px" }}>{appointment.service.join(", ")}</div>
+                    </div>
+                    <Badge label={appointment.status} />
+                  </div>
+                ))}
               </div>
-              <GhostBtn onClick={() => setSelectedScheduleCell(null)}>Cerrar</GhostBtn>
-            </div>
-            <div style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse" }}>
-                <thead><tr><Th>Hora</Th><Th>Cliente</Th><Th>Servicio</Th><Th>Empleada</Th><Th>Estado</Th></tr></thead>
-                <tbody>
-                  {dailyAppointments.map(appointment => (
-                    <tr key={appointment.id}>
-                      <Td style={{ fontWeight: 600, color: "#221F20" }}>{appointment.time}</Td>
-                      <Td style={{ color: "#221F20" }}>{appointment.client}</Td>
-                      <Td>{appointment.service.join(", ")}</Td>
-                      <Td>{appointment.employee}</Td>
-                      <Td><Badge label={appointment.status} /></Td>
-                    </tr>
-                  ))}
-                  {dailyAppointments.length === 0 && (
-                    <tr><td colSpan={5} style={{ padding: "24px", textAlign: "center", color: "#71717A", fontSize: "13px" }}>No hay citas registradas para este día.</td></tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+            ) : <p style={{ fontSize: "12px", color: "#71717A" }}>No hay citas programadas para este día.</p>}
           </div>
         )}
       </Card>
@@ -240,7 +322,7 @@ export default function AgendaView() {
       {(modal === "create" || modal === "edit") && (
         <Modal title={modal === "create" ? "Asignar Horario" : "Editar Horario"} onClose={() => setModal(null)} wide>
           <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-            <FormRow label="Empleada" required>
+            <FormRow label="Empleado" required>
               <Select value={form.employee} onChange={f("employee")} options={employeeOptions.map(e => ({ label: e, value: e }))} />
             </FormRow>
             <FormRow label="Días de atención" required>
@@ -248,7 +330,7 @@ export default function AgendaView() {
                 {DAYS.map(d => {
                   const on = form.days.includes(d);
                   return (
-                    <button key={d} onClick={() => toggleDay(d)}
+                    <button key={d} type="button" onClick={() => toggleDay(d)}
                       style={{ padding: "7px 14px", borderRadius: "8px", fontSize: "12px", fontWeight: 600, border: `1.5px solid ${on ? "#E88099" : "#E4E4E7"}`, background: on ? "#FCE8EE" : "#FAFAFA", color: on ? "#B8405E" : "#71717A", cursor: "pointer", transition: "all 0.15s" }}>
                       {d}
                     </button>
@@ -257,14 +339,9 @@ export default function AgendaView() {
               </div>
             </FormRow>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
-              <FormRow label="Hora de entrada" required><Input value={form.startTime} onChange={f("startTime")} type="time" /></FormRow>
-              <FormRow label="Hora de salida" required><Input value={form.endTime} onChange={f("endTime")} type="time" /></FormRow>
-              <FormRow label="Inicio descanso"><Input value={form.breakStart} onChange={f("breakStart")} type="time" /></FormRow>
-              <FormRow label="Fin descanso"><Input value={form.breakEnd} onChange={f("breakEnd")} type="time" /></FormRow>
+              <FormRow label="Hora de inicio" required><Input value={form.startTime} onChange={f("startTime")} type="time" /></FormRow>
+              <FormRow label="Hora de fin" required><Input value={form.endTime} onChange={f("endTime")} type="time" /></FormRow>
             </div>
-            <FormRow label="Notas adicionales">
-              <Input value={form.notes} onChange={f("notes")} placeholder="Observaciones sobre el horario..." />
-            </FormRow>
           </div>
           <ModalActions onClose={() => setModal(null)} onConfirm={save} confirmLabel={modal === "create" ? "Asignar Horario" : "Guardar Cambios"} />
         </Modal>
@@ -273,17 +350,14 @@ export default function AgendaView() {
       {/* Detail */}
       {modal === "detail" && selected && (
         <Modal title="Detalle del Horario" onClose={() => setModal(null)}>
-          <DetailRow label="ID" value={selected.id} />
-          <DetailRow label="Empleada" value={selected.employee} />
-          <DetailRow label="Hora entrada" value={selected.startTime} />
-          <DetailRow label="Hora salida" value={selected.endTime} />
-          <DetailRow label="Descanso" value={`${selected.breakStart} – ${selected.breakEnd}`} />
+            <DetailRow label="Empleado" value={selected.employee} />
+          <DetailRow label="Hora inicio" value={selected.startTime} />
+          <DetailRow label="Hora fin" value={selected.endTime} />
           <DetailRow label="Días asignados" value={
             <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", justifyContent: "flex-end" }}>
               {selected.days.map(d => <span key={d} style={{ fontSize: "10px", padding: "2px 8px", borderRadius: "999px", background: "#FCE8EE", color: "#B8405E", fontWeight: 600 }}>{d}</span>)}
             </div>
           } />
-          {selected.notes && <DetailRow label="Notas" value={selected.notes} />}
           <div style={{ marginTop: "20px", display: "flex", justifyContent: "flex-end" }}><GhostBtn onClick={() => setModal(null)}>Cerrar</GhostBtn></div>
         </Modal>
       )}

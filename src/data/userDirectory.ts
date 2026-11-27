@@ -1,148 +1,210 @@
-import { joinFullName, readTable, splitFullName, toDatabaseDateTime, writeTable, type RolRow, type UsuarioRolRow, type UsuarioRow } from "./prototypeDatabase";
+import { apiCreate, apiDelete, apiList, apiUpdate } from "./apiClient";
+import {
+  joinFullName,
+  splitFullName,
+  toDatabaseDateTime,
+  type EspecialidadRow,
+  type RolRow,
+  type UsuarioEspecialidadRow,
+  type UsuarioRolRow,
+  type UsuarioRow,
+} from "./prototypeDatabase";
 
 export type UserAccount = {
   id: string;
   name: string;
+  primerNombre: string;
+  segundoNombre: string;
+  primerApellido: string;
+  segundoApellido: string;
   doc: string;
   email: string;
   phone: string;
+  password: string;
   roles: string[];
+  modules: string[];
+  position?: string;
+  specialties?: string[];
+  hiredAt?: string;
+  notes?: string;
   active: boolean;
   lastLogin: string;
   createdAt: string;
 };
 
-export const USER_DIRECTORY_KEY = "eko-users";
+type UserApiRow = UsuarioRow & {
+  doc: string;
+  modules: string[];
+  position: string | null;
+  specialties: string[];
+  hiredAt: string | null;
+  notes: string | null;
+  lastLogin: string | null;
+};
 
-export const INITIAL_USER_DIRECTORY: UserAccount[] = [
-  { id: "U-001", name: "Ana Sofía García", doc: "1.020.001.001", email: "asofia@ekoplus.co", phone: "300 000 1111", roles: ["Administrador"], active: true, lastLogin: "14 Sep 2026, 08:30", createdAt: "01 Ene 2026" },
-  { id: "U-002", name: "Andrea López", doc: "1.023.456.789", email: "andrea@ekoplus.co", phone: "300 111 2222", roles: ["Empleada"], active: true, lastLogin: "14 Sep 2026, 09:00", createdAt: "15 Mar 2026" },
-  { id: "U-003", name: "Camila Reyes", doc: "1.024.567.890", email: "camila@ekoplus.co", phone: "301 333 4444", roles: ["Empleada"], active: true, lastLogin: "14 Sep 2026, 10:15", createdAt: "20 Abr 2026" },
-  { id: "U-004", name: "Juliana Mora", doc: "1.025.678.901", email: "juliana@ekoplus.co", phone: "310 555 6666", roles: ["Empleada"], active: true, lastLogin: "13 Sep 2026, 17:00", createdAt: "05 May 2026" },
-  { id: "U-005", name: "Paola Sierra", doc: "1.026.789.012", email: "paola@ekoplus.co", phone: "312 777 8888", roles: ["Recepcionista"], active: false, lastLogin: "05 Sep 2026, 09:00", createdAt: "10 Jun 2026" },
-];
+let cachedDirectory: UserAccount[] = [];
 
-function roleNameKey(role: string) {
-  return role.trim().toLocaleLowerCase("es");
+function normalizeKey(value: string) {
+  return value.trim().toLocaleLowerCase("es");
 }
 
-function uniqueRoleNames(roles: string[]) {
+function uniqueNames(values: string[]) {
   const unique = new Map<string, string>();
-  for (const role of roles) {
-    const name = role.trim();
-    if (name) unique.set(roleNameKey(name), unique.get(roleNameKey(name)) ?? name);
+  for (const value of values) {
+    const name = value.trim();
+    const key = normalizeKey(name);
+    if (name) unique.set(key, unique.get(key) ?? name);
   }
   return [...unique.values()];
 }
 
 export function readUserDirectory(): UserAccount[] {
-  const users = readTable<UsuarioRow>("usuario", []);
-  if (users.length > 0) {
-    const roles = readTable<RolRow>("rol", []);
-    const userRoles = readTable<UsuarioRolRow>("usuario_rol", []);
-    const roleNames = new Map(roles.map(role => [role.id, role.nombre]));
-    const storedDirectory = localStorage.getItem(USER_DIRECTORY_KEY);
-    let metadataById = new Map<string, UserAccount>();
-    if (storedDirectory) {
-      try {
-        const metadata = JSON.parse(storedDirectory) as UserAccount[];
-        metadataById = new Map(metadata.map(user => [user.id, user]));
-      } catch (error) {
-        console.error("No se pudo leer la información adicional del directorio.", error);
-      }
-    }
-    return users.map(user => ({
-      ...metadataById.get(user.id),
+  return cachedDirectory;
+}
+
+export async function initializeUserDirectory() {
+  return loadUserDirectory();
+}
+
+export async function loadUserDirectory(): Promise<UserAccount[]> {
+  const [users, roles, userRoles, specialties, userSpecialties] = await Promise.all([
+    apiList<UserApiRow>("usuario"),
+    apiList<RolRow>("rol"),
+    apiList<UsuarioRolRow>("usuario_rol"),
+    apiList<EspecialidadRow>("especialidad"),
+    apiList<UsuarioEspecialidadRow>("usuario_especialidad"),
+  ]);
+  const roleNames = new Map(roles.map(role => [role.id, role.nombre]));
+  const specialtyNames = new Map(specialties.map(specialty => [specialty.id, specialty.nombre]));
+  cachedDirectory = users.map(user => {
+    const linkedSpecialties = uniqueNames(userSpecialties
+      .filter(link => link.usuarioId === user.id)
+      .map(link => specialtyNames.get(link.especialidadId))
+      .filter((name): name is string => Boolean(name)));
+    const fallbackSpecialties = Array.isArray(user.specialties) ? uniqueNames(user.specialties) : [];
+    return {
       id: user.id,
-      name: metadataById.get(user.id)?.name ?? joinFullName(user),
-      doc: metadataById.get(user.id)?.doc ?? "",
+      name: joinFullName(user),
+      primerNombre: user.primerNombre ?? "",
+      segundoNombre: user.segundoNombre ?? "",
+      primerApellido: user.primerApellido ?? "",
+      segundoApellido: user.segundoApellido ?? "",
+      doc: user.doc,
       email: user.email,
       phone: user.telefono,
-      roles: uniqueRoleNames(userRoles.filter(link => link.usuarioId === user.id).map(link => roleNames.get(link.rolId)).filter((name): name is string => Boolean(name))),
+      password: "",
+      modules: Array.isArray(user.modules) ? user.modules : [],
+      position: user.position ?? undefined,
+      specialties: linkedSpecialties.length > 0 ? linkedSpecialties : fallbackSpecialties,
+      hiredAt: user.hiredAt ?? undefined,
+      notes: user.notes ?? undefined,
+      roles: uniqueNames(userRoles
+        .filter(link => link.usuarioId === user.id)
+        .map(link => roleNames.get(link.rolId))
+        .filter((name): name is string => Boolean(name))),
       active: user.activo,
-      lastLogin: metadataById.get(user.id)?.lastLogin ?? "—",
-      createdAt: metadataById.get(user.id)?.createdAt ?? user.fechaRegistro,
-    }));
-  }
-
-  const stored = localStorage.getItem(USER_DIRECTORY_KEY);
-  if (!stored) return INITIAL_USER_DIRECTORY;
-  try {
-    const directory = JSON.parse(stored) as UserAccount[];
-    return directory.map(user => ({ ...user, roles: uniqueRoleNames(user.roles) }));
-  } catch (error) {
-    console.error("No se pudo leer el directorio de usuarios guardado.", error);
-    return INITIAL_USER_DIRECTORY;
-  }
+      lastLogin: user.lastLogin ?? "—",
+      createdAt: user.fechaRegistro,
+    };
+  });
+  return cachedDirectory;
 }
 
-export function saveUserDirectory(users: UserAccount[]) {
-  const currentRoles = readTable<RolRow>("rol", []);
-  const roleIds = new Map(currentRoles.map(role => [roleNameKey(role.nombre), role.id]));
-  let nextRoleId = currentRoles.reduce((highest, role) => Math.max(highest, role.id), 0) + 1;
-  for (const user of users) {
-    for (const roleName of user.roles) {
-      const key = roleNameKey(roleName);
-      if (!roleIds.has(key)) {
-        roleIds.set(key, nextRoleId);
-        currentRoles.push({ id: nextRoleId, nombre: roleName });
-        nextRoleId++;
-      }
+export async function saveUserDirectory(users: UserAccount[]) {
+  const [existingUsers, existingRoles, existingLinks, existingSpecialties, existingSpecialtyLinks] = await Promise.all([
+    apiList<UserApiRow>("usuario"),
+    apiList<RolRow>("rol"),
+    apiList<UsuarioRolRow>("usuario_rol"),
+    apiList<EspecialidadRow>("especialidad"),
+    apiList<UsuarioEspecialidadRow>("usuario_especialidad"),
+  ]);
+  const usersById = new Map(existingUsers.map(user => [user.id, user]));
+  const rolesByKey = new Map(existingRoles.map(role => [normalizeKey(role.nombre), role]));
+  const specialtiesByKey = new Map(existingSpecialties.map(specialty => [normalizeKey(specialty.nombre), specialty]));
+
+  for (const roleName of uniqueNames(users.flatMap(user => user.roles))) {
+    const key = normalizeKey(roleName);
+    if (!rolesByKey.has(key)) {
+      const created = await apiCreate<Omit<RolRow, "id">, RolRow>("rol", { nombre: roleName });
+      rolesByKey.set(key, created);
     }
   }
 
-  const existingUsers = readTable<UsuarioRow>("usuario", []);
-  const existingById = new Map(existingUsers.map(user => [user.id, user]));
-  const dbUsers = users.map(user => ({
-    id: user.id,
-    ...splitFullName(user.name),
-    telefono: user.phone,
-    email: user.email,
-    password: existingById.get(user.id)?.password ?? "",
-    activo: user.active,
-    fechaRegistro: existingById.get(user.id)?.fechaRegistro ?? toDatabaseDateTime(user.createdAt),
-  }));
-  const userRoles: UsuarioRolRow[] = users.flatMap(user => uniqueRoleNames(user.roles).map(roleName => ({
-    usuarioId: user.id,
-    rolId: roleIds.get(roleNameKey(roleName))!,
-  })));
-
-  writeTable("usuario", dbUsers);
-  writeTable("rol", currentRoles);
-  writeTable("usuario_rol", userRoles);
-  localStorage.setItem(USER_DIRECTORY_KEY, JSON.stringify(users));
-}
-
-type EmployeeAccountData = Pick<UserAccount, "name" | "doc" | "email" | "phone" | "active">;
-
-export function syncEmployeeAccount(employee: EmployeeAccountData) {
-  const users = [...readUserDirectory()];
-  const index = users.findIndex(user =>
-    (employee.email && user.email.toLowerCase() === employee.email.toLowerCase())
-    || (employee.doc && user.doc === employee.doc)
-  );
-
-  if (index >= 0) {
-    users[index] = { ...users[index], ...employee };
-  } else {
-    let sequence = users.length + 1;
-    while (users.some(user => user.id === `U-${String(sequence).padStart(3, "0")}`)) sequence++;
-    users.push({
-      id: `U-${String(sequence).padStart(3, "0")}`,
-      ...employee,
-      roles: ["Empleada"],
-      lastLogin: "—",
-      createdAt: "14 Sep 2026",
-    });
+  for (const specialtyName of uniqueNames(users.flatMap(user => user.specialties ?? []))) {
+    const key = normalizeKey(specialtyName);
+    if (!specialtiesByKey.has(key)) {
+      const created = await apiCreate<Omit<EspecialidadRow, "id">, EspecialidadRow>("especialidad", { nombre: specialtyName, activo: true });
+      specialtiesByKey.set(key, created);
+    }
   }
 
-  saveUserDirectory(users);
-}
+  const savedIds = new Set(users.map(user => user.id));
+  for (const user of users) {
+    const existing = usersById.get(user.id);
+    const fallback = splitFullName(user.name);
+    const nameParts = {
+      primerNombre: user.primerNombre ?? fallback.primerNombre,
+      segundoNombre: user.segundoNombre ?? fallback.segundoNombre,
+      primerApellido: user.primerApellido ?? fallback.primerApellido,
+      segundoApellido: user.segundoApellido ?? fallback.segundoApellido,
+    };
+    const row = {
+      id: user.id,
+      ...nameParts,
+      telefono: user.phone,
+      email: user.email,
+      ...(user.password ? { password: user.password } : {}),
+      activo: user.active,
+      fechaRegistro: existing?.fechaRegistro ?? toDatabaseDateTime(user.createdAt),
+      doc: user.doc,
+      modules: user.modules,
+      position: user.position ?? null,
+      specialties: user.specialties ?? [],
+      hiredAt: user.hiredAt || null,
+      notes: user.notes ?? null,
+      lastLogin: existing?.lastLogin ?? null,
+    };
 
-export function removeEmployeeAccount(employee: Pick<UserAccount, "doc" | "email">) {
-  const users = readUserDirectory().filter(user =>
-    (!employee.email || user.email.toLowerCase() !== employee.email.toLowerCase())
-    && (!employee.doc || user.doc !== employee.doc)
-  );
-  saveUserDirectory(users);
+    if (existing) {
+      await apiUpdate("usuario", user.id, row);
+    } else {
+      await apiCreate("usuario", row);
+    }
+
+    const desiredRoleIds = new Set(uniqueNames(user.roles)
+      .map(roleName => rolesByKey.get(normalizeKey(roleName))?.id)
+      .filter((id): id is number => id !== undefined));
+    for (const link of existingLinks.filter(item => item.usuarioId === user.id)) {
+      if (!desiredRoleIds.has(link.rolId)) await apiDelete("usuario_rol", user.id, link.rolId);
+    }
+    const existingRoleIds = new Set(existingLinks.filter(item => item.usuarioId === user.id).map(item => item.rolId));
+    for (const roleId of desiredRoleIds) {
+      if (!existingRoleIds.has(roleId)) await apiCreate("usuario_rol", { usuarioId: user.id, rolId: roleId });
+    }
+
+    const desiredSpecialtyIds = new Set(uniqueNames(user.specialties ?? [])
+      .map(specialtyName => specialtiesByKey.get(normalizeKey(specialtyName))?.id)
+      .filter((id): id is number => id !== undefined));
+    for (const link of existingSpecialtyLinks.filter(item => item.usuarioId === user.id)) {
+      if (!desiredSpecialtyIds.has(link.especialidadId)) await apiDelete("usuario_especialidad", user.id, link.especialidadId);
+    }
+    const existingSpecialtyIds = new Set(existingSpecialtyLinks.filter(item => item.usuarioId === user.id).map(item => item.especialidadId));
+    for (const especialidadId of desiredSpecialtyIds) {
+      if (!existingSpecialtyIds.has(especialidadId)) await apiCreate("usuario_especialidad", { usuarioId: user.id, especialidadId });
+    }
+  }
+
+  for (const existing of existingUsers) {
+    if (!savedIds.has(existing.id)) {
+      for (const link of existingLinks.filter(item => item.usuarioId === existing.id)) {
+        await apiDelete("usuario_rol", link.usuarioId, link.rolId);
+      }
+      for (const link of existingSpecialtyLinks.filter(item => item.usuarioId === existing.id)) {
+        await apiDelete("usuario_especialidad", link.usuarioId, link.especialidadId);
+      }
+      await apiDelete("usuario", existing.id);
+    }
+  }
+  cachedDirectory = users;
+  return cachedDirectory;
 }

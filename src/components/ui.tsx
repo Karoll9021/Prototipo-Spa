@@ -12,10 +12,9 @@ export const STATUS_STYLES: Record<string, { bg: string; text: string }> = {
   "No asistió": { bg: "#FEE2E2", text: "#B91C1C" },
   Activo: { bg: "#DCFCE7", text: "#15803D" },
   Inactivo: { bg: "#F4F4F5", text: "#71717A" },
-  Activa: { bg: "#DCFCE7", text: "#15803D" },
-  Inactiva: { bg: "#F4F4F5", text: "#71717A" },
   Anulada: { bg: "#FEE2E2", text: "#B91C1C" },
   Pagada: { bg: "#DCFCE7", text: "#15803D" },
+  Parcial: { bg: "#FEF3C7", text: "#B45309" },
   Pendiente: { bg: "#FEF3C7", text: "#B45309" },
 };
 
@@ -69,22 +68,23 @@ export function IconBtn({ icon, onClick, variant = "ghost", title }: { icon: Rea
 
 export function SearchInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
   return (
-    <div style={{ position: "relative", flex: 1, minWidth: "220px", maxWidth: "360px" }}>
-      <span style={{ position: "absolute", left: "12px", top: "50%", transform: "translateY(-50%)", color: "#71717A" }}>
+    <div style={{ position: "relative", flex: "1 1 220px", minWidth: "220px", maxWidth: "360px", height: "40px" }}>
+      <span aria-hidden="true" style={{ position: "absolute", inset: "0 auto 0 12px", display: "flex", alignItems: "center", color: "#71717A", pointerEvents: "none" }}>
         <IcoSearch />
       </span>
       <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder ?? "Buscar..."}
-        style={{ width: "100%", padding: "10px 12px 10px 36px", border: "1px solid #8A8A93", borderRadius: "10px", fontSize: "13px", color: "#221F20", outline: "none", background: "#FFFFFF", transition: "border-color 0.15s" }}
+        style={{ boxSizing: "border-box", display: "block", width: "100%", height: "40px", padding: "0 12px 0 36px", border: "1px solid #8A8A93", borderRadius: "10px", fontSize: "13px", color: "#221F20", outline: "none", background: "#FFFFFF", transition: "border-color 0.15s" }}
         onFocus={(e) => (e.target.style.borderColor = "#B8405E")}
         onBlur={(e) => (e.target.style.borderColor = "#8A8A93")} />
     </div>
   );
 }
 
-export function FilterPill({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
+export function FilterPill({ label, active, onClick, size = "compact" }: { label: string; active: boolean; onClick: () => void; size?: "compact" | "regular" }) {
+  const isRegular = size === "regular";
   return (
     <button onClick={onClick}
-      style={{ padding: "8px 14px", borderRadius: "10px", fontSize: "12px", fontWeight: 500, border: active ? "1.5px solid #E88099" : "1px solid #E4E4E7", background: active ? "#FCE8EE" : "#FFFFFF", color: active ? "#B8405E" : "#71717A", cursor: "pointer", transition: "all 0.15s", whiteSpace: "nowrap" }}>
+      style={{ display: "flex", alignItems: "center", height: isRegular ? "40px" : undefined, boxSizing: "border-box", padding: isRegular ? "0 14px" : "6px 10px", borderRadius: "8px", fontSize: isRegular ? "13px" : "11px", lineHeight: 1.2, fontWeight: 500, border: active ? "1.5px solid #E88099" : "1px solid #E4E4E7", background: active ? "#FCE8EE" : "#FFFFFF", color: active ? "#B8405E" : "#71717A", cursor: "pointer", transition: "all 0.15s", whiteSpace: "nowrap" }}>
       {label}
     </button>
   );
