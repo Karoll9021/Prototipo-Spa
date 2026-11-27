@@ -4,7 +4,6 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig(({ mode }) => ({
-  base: process.env.GITHUB_ACTIONS === "true" ? "/Prototipo-Spa/" : "/",
   build: {
     sourcemap: mode === "development" ? "inline" : false,
     minify: mode !== "development",
